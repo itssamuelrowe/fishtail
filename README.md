@@ -23,11 +23,13 @@ module half_adder(first_bit bit, second_bit bit) -> (sum bit, carry bit)
 g++ -std=c++17 -O2 -Wall -Wextra -o fishc fishc.cpp
 
 ./fishc run examples/counter.fish       # compile and simulate module main()
+./fishc run examples/counter.fish --keep-sv   # also keep examples/counter.sv
 ./fishc examples/counter.fish           # only compile, writes examples/counter.sv
 ./fishc examples/counter.fish -o -      # print the SystemVerilog to the terminal
 ```
 
-`fishc run` starts at `module main()`. It exits with a non-zero code if compilation fails or an
+`fishc run` starts at `module main()`. The generated SystemVerilog goes in a temporary directory
+that is removed afterwards, unless you pass `--keep-sv`. It exits with a non-zero code if compilation fails or an
 `assert!` fails. Files without a `main` can be simulated with a hand-written SystemVerilog
 testbench: `./fishc run design.fish --testbench design_tb.sv`.
 

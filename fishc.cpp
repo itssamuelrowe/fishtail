@@ -3,12 +3,14 @@
 //
 // Build:  g++ -std=c++17 -O2 -Wall -Wextra -o fishc fishc.cpp
 // Usage:  ./fishc input.fish [-o output.sv]      (use "-o -" for stdout)
-//         ./fishc run input.fish [more.fish ...] [--testbench file.sv] [--top module]
+//         ./fishc run input.fish [more.fish ...] [--testbench file.sv] [--top module] [--keep-sv]
 //
 // "run" compiles the files, then simulates them with Icarus Verilog (iverilog and vvp).
 // It starts at module main() in one of the files. Without a main, it uses a hand-written
 // SystemVerilog testbench: NAME_tb.sv next to a single input NAME.fish, or --testbench FILE.sv.
 // With a testbench, the top module is the first one named *_tb (or the first), or --top NAME.
+// The generated SystemVerilog goes in a temporary directory that is removed afterwards, unless
+// --keep-sv is given, which writes NAME.sv next to each NAME.fish.
 // The exit code is non-zero if compilation fails or an assert! fails.
 //
 // A module looks like a function. Blocks are made by indentation only.
@@ -1394,7 +1396,7 @@ private:
 
 static const char* kUsage =
     "usage: fishc input.fish [-o output.sv]\n"
-    "       fishc run input.fish [more.fish ...] [--testbench file.sv] [--top module]\n"
+    "       fishc run input.fish [more.fish ...] [--testbench file.sv] [--top module] [--keep-sv]\n"
     "       (run simulates module main(), or a SystemVerilog testbench)\n";
 
 // Compiles one file. Prints any error and returns false on failure.
@@ -1476,9 +1478,11 @@ static int exitCode(int status) {
 static int runSubcommand(const std::vector<std::string>& args) {
     std::vector<std::string> sources;
     std::string testbench, top;
+    bool keepSv = false;
     for (size_t i = 0; i < args.size(); i++) {
         const std::string& a = args[i];
-        if ((a == "--testbench" || a == "-t") && i + 1 < args.size()) testbench = args[++i];
+        if (a == "--keep-sv") keepSv = true;
+        else if ((a == "--testbench" || a == "-t") && i + 1 < args.size()) testbench = args[++i];
         else if (a == "--top" && i + 1 < args.size()) top = args[++i];
         else if (endsWith(a, ".fish")) sources.push_back(a);
         else {
@@ -1491,10 +1495,24 @@ static int runSubcommand(const std::vector<std::string>& args) {
         return 2;
     }
 
+    // Everything temporary lives in one directory that is removed on every exit path.
+    struct TempDir {
+        std::filesystem::path path;
+        ~TempDir() {
+            std::error_code ignored;
+            std::filesystem::remove_all(path, ignored);
+        }
+    } temp{std::filesystem::temp_directory_path() / ("fishc_" + std::to_string(getpid()))};
+    std::filesystem::create_directories(temp.path);
+
     std::vector<std::string> svFiles;
     int mainCount = 0;
-    for (const std::string& src : sources) {
-        std::string out = stem(src) + ".sv";
+    for (size_t k = 0; k < sources.size(); k++) {
+        const std::string& src = sources[k];
+        std::string out = keepSv ? stem(src) + ".sv"
+                                 : (temp.path / (std::to_string(k) + "_" +
+                                                 std::filesystem::path(stem(src)).filename().string() + ".sv"))
+                                       .string();
         bool hasMain = false;
         if (!compileFile(src, out, &hasMain)) return 1;
         svFiles.push_back(out);
@@ -1539,16 +1557,13 @@ static int runSubcommand(const std::vector<std::string>& args) {
         return 1;
     }
 
-    std::filesystem::path dir = std::filesystem::temp_directory_path() / ("fishc_" + std::to_string(getpid()));
-    std::filesystem::create_directories(dir);
-    std::string sim = (dir / "simulation").string();
+    std::string sim = (temp.path / "simulation").string();
     std::string build = "iverilog -g2012 -s " + shellQuote(top) + " -o " + shellQuote(sim);
     for (const std::string& f : svFiles) build += " " + shellQuote(f);
     if (!testbench.empty()) build += " " + shellQuote(testbench);
 
     int code = exitCode(std::system(build.c_str()));
     if (code == 0) code = exitCode(std::system(("vvp " + shellQuote(sim)).c_str()));
-    std::filesystem::remove_all(dir);
     return code;
 }
 
